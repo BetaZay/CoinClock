@@ -47,7 +47,7 @@ std::mutex gVideoMutex;
 theora_t gTheora;
 FILE* gTheoraFile = nullptr;
 
-enum class State { Idle, Menu, Running, Timeout };
+enum class State { Idle, Menu, Timeout };
 
 struct Fonts {
     TTF_Font* large = nullptr;   // ~64
@@ -88,7 +88,8 @@ void playChunk(Mix_Chunk* c, int loops = 0) {
     if (c) Mix_PlayChannel(-1, c, loops);
 }
 
-void renderText(SDL_Renderer* r, const std::string& text, int cx, int cy, TTF_Font* font, SDL_Color color, bool centered = true) {
+void renderText(SDL_Renderer* r, const std::string& text, int cx, int cy,
+                TTF_Font* font, SDL_Color color, bool centered = true) {
     if (text.empty() || !font) return;
 
     SDL_Surface* surf = TTF_RenderText_Blended(font, text.c_str(), color);
@@ -137,9 +138,9 @@ void drawCard(SDL_Renderer* r, int x, int y, int w, int h, bool selected) {
     if (selected) {
         // Outer Glow effect
         SDL_Color c = COL_CYAN;
-        for(int i=1; i<=4; ++i) {
+        for (int i = 1; i <= 4; ++i) {
             SDL_SetRenderDrawColor(r, c.r, c.g, c.b, 150 / i);
-            SDL_Rect glow = { x - i, y - i, w + (i*2), h + (i*2) };
+            SDL_Rect glow = { x - i, y - i, w + (i * 2), h + (i * 2) };
             SDL_RenderDrawRect(r, &glow);
         }
         // Hard Inner Border
@@ -174,18 +175,24 @@ void terminateChild(pid_t pid, int grace_ms = 2500) {
     if (pid <= 0) return;
     logMsg("Sending SIGTERM to PID " + std::to_string(pid));
     kill(pid, SIGTERM);
+
     auto start = std::chrono::steady_clock::now();
     int status = 0;
     while (true) {
         pid_t res = waitpid(pid, &status, WNOHANG);
         if (res == pid) {
             gChildPid = -1;
+            logMsg("Child exited after SIGTERM.");
             return;
         }
-        if (std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::steady_clock::now() - start).count() > grace_ms) break;
-        SDL_Delay(50);
+        auto now = std::chrono::steady_clock::now();
+        if (std::chrono::duration_cast<std::chrono::milliseconds>(now - start).count() > grace_ms) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
+
+    logMsg("Child did not exit in grace period; sending SIGKILL.");
     kill(pid, SIGKILL);
     waitpid(pid, nullptr, 0);
     gChildPid = -1;
@@ -209,9 +216,11 @@ pid_t launchProcess(const char* prog, char* const argv[]) {
 // ---------- Theora Video ----------
 std::vector<std::string> getOgvList() {
     std::vector<std::string> videos;
-    for (auto& p : std::filesystem::directory_iterator(ATTRACT_DIR))
-        if (p.path().extension() == ".ogv")
+    for (auto& p : std::filesystem::directory_iterator(ATTRACT_DIR)) {
+        if (p.path().extension() == ".ogv") {
             videos.push_back(p.path().string());
+        }
+    }
     return videos;
 }
 
@@ -238,13 +247,15 @@ void startIdleVideo(SDL_Renderer* renderer) {
     if (!gTheora.hasVideo) {
         logMsg("Theora: no video stream in file");
         fclose(gTheoraFile);
+        gTheoraFile = nullptr;
         return;
     }
 
     std::lock_guard<std::mutex> lock(gVideoMutex);
     if (gVideoTex) SDL_DestroyTexture(gVideoTex);
     gVideoTex = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_IYUV,
-        SDL_TEXTUREACCESS_STREAMING, gTheora.w, gTheora.h);
+                                  SDL_TEXTUREACCESS_STREAMING,
+                                  gTheora.w, gTheora.h);
 
     gIsPlaying = true;
     gStopVideo = false;
@@ -255,9 +266,15 @@ void stopIdleVideo() {
     if (!gIsPlaying) return;
     gStopVideo = true;
     theora_stop(&gTheora);
-    if (gTheoraFile) { fclose(gTheoraFile); gTheoraFile = nullptr; }
+    if (gTheoraFile) {
+        fclose(gTheoraFile);
+        gTheoraFile = nullptr;
+    }
     std::lock_guard<std::mutex> lock(gVideoMutex);
-    if (gVideoTex) { SDL_DestroyTexture(gVideoTex); gVideoTex = nullptr; }
+    if (gVideoTex) {
+        SDL_DestroyTexture(gVideoTex);
+        gVideoTex = nullptr;
+    }
     gIsPlaying = false;
     logMsg("Stopped Theora video.");
 }
@@ -290,7 +307,9 @@ void convertMp4ToOgv() {
                 if (WIFEXITED(status) && WEXITSTATUS(status) == 0) {
                     logMsg("Conversion successful: " + output);
                     try { std::filesystem::remove(inputPath); } catch (...) {}
-                } else logMsg("Conversion failed for " + input);
+                } else {
+                    logMsg("Conversion failed for " + input);
+                }
             }
         }
     }
@@ -317,67 +336,206 @@ void drawPanel(SDL_Renderer* r, int x, int y, int w, int h, Uint8 alpha = 200) {
     SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_NONE);
 }
 
-// ---------- Main ----------
-int main(int, char**) {
-    { std::ofstream clear("/tmp/coinclock.log", std::ios::trunc);
-      clear << "=== CoinClock Log Start ===" << std::endl; }
-
-    logMsg("Initializing CoinClock...");
-    convertMp4ToOgv();
-
+// ---------- SDL Init / Shutdown ----------
+bool initSDL(SDL_Window*& win, SDL_Renderer*& ren) {
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO) != 0) {
         logMsg(std::string("SDL_Init failed: ") + SDL_GetError());
-        return 1;
+        return false;
     }
-    if (TTF_Init() != 0) return 1;
-    if (Mix_OpenAudio(44100, MIX_DEFAULT_FORMAT, 2, 2048) < 0) return 1;
+    if (TTF_Init() != 0) {
+        logMsg(std::string("TTF_Init failed: ") + TTF_GetError());
+        SDL_Quit();
+        return false;
+    }
+    if (Mix_OpenAudio(44100, MIX_DEFAULT_FORMAT, 2, 2048) < 0) {
+        logMsg(std::string("Mix_OpenAudio failed: ") + Mix_GetError());
+        TTF_Quit();
+        SDL_Quit();
+        return false;
+    }
 
-    loadFont(gFonts.large, FONT_PATH, 64);
+    // Load fonts
+    loadFont(gFonts.large,  FONT_PATH, 64);
+    loadFont(gFonts.medium, FONT_PATH, 48);
     loadFont(gFonts.normal, FONT_PATH, 32);
-    loadFont(gFonts.small, FONT_PATH, 16);
-    gMusic = Mix_LoadMUS(MUSIC_PATH);
-    gUISnd = Mix_LoadWAV(SND_UI_PATH);
-    gSelectSnd = Mix_LoadWAV(SND_SELECT_PATH);
+    loadFont(gFonts.small,  FONT_PATH, 16);
+
+    // Audio
+    gMusic      = Mix_LoadMUS(MUSIC_PATH);
+    gUISnd      = Mix_LoadWAV(SND_UI_PATH);
+    gSelectSnd  = Mix_LoadWAV(SND_SELECT_PATH);
     startMusicIfIdle();
 
-    SDL_Window* win = SDL_CreateWindow("CoinClock",
-        SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-        1920, 1080, SDL_WINDOW_FULLSCREEN);
-    SDL_Renderer* ren = SDL_CreateRenderer(win, -1,
-        SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+    win = SDL_CreateWindow("CoinClock",
+                           SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+                           1920, 1080, SDL_WINDOW_FULLSCREEN);
+    if (!win) {
+        logMsg(std::string("SDL_CreateWindow failed: ") + SDL_GetError());
+        Mix_CloseAudio();
+        TTF_Quit();
+        SDL_Quit();
+        return false;
+    }
+
+    ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+    if (!ren) {
+        logMsg(std::string("SDL_CreateRenderer failed: ") + SDL_GetError());
+        SDL_DestroyWindow(win);
+        Mix_CloseAudio();
+        TTF_Quit();
+        SDL_Quit();
+        return false;
+    }
+
     gRenderer = ren;
     logMsg("Window and renderer created.");
+    return true;
+}
 
-    State state = State::Idle;
+void shutdownSDL(SDL_Window* win, SDL_Renderer* ren) {
+    if (gIsPlaying) {
+        stopIdleVideo();
+    }
+
+    if (gVideoTex) {
+        SDL_DestroyTexture(gVideoTex);
+        gVideoTex = nullptr;
+    }
+
+    // Free fonts
+    if (gFonts.large)  { TTF_CloseFont(gFonts.large);  gFonts.large  = nullptr; }
+    if (gFonts.medium) { TTF_CloseFont(gFonts.medium); gFonts.medium = nullptr; }
+    if (gFonts.normal) { TTF_CloseFont(gFonts.normal); gFonts.normal = nullptr; }
+    if (gFonts.small)  { TTF_CloseFont(gFonts.small);  gFonts.small  = nullptr; }
+
+    // Free audio
+    if (gMusic) { Mix_FreeMusic(gMusic); gMusic = nullptr; }
+    if (gUISnd) { Mix_FreeChunk(gUISnd); gUISnd = nullptr; }
+    if (gSelectSnd) { Mix_FreeChunk(gSelectSnd); gSelectSnd = nullptr; }
+
+    Mix_CloseAudio();
+
+    if (ren) SDL_DestroyRenderer(ren);
+    if (win) SDL_DestroyWindow(win);
+
+    gRenderer = nullptr;
+
+    TTF_Quit();
+    SDL_Quit();
+
+    logMsg("SDL shutdown complete.");
+}
+
+// ---------- ES-DE / Xorg Session ----------
+// Run ES-DE via startx for a fixed duration.
+// Returns true if it launched; 'timedOut' tells whether we killed it due to time.
+bool runTimedEsdeSession(int durationSec, bool& timedOut) {
+    timedOut = false;
+    if (durationSec <= 0) return false;
+
+    logMsg("Launching ES-DE in DRM/KMS mode for " + std::to_string(durationSec) + " seconds.");
+
+    // Arguments for DRM/KMS
+    char* const args[] = {
+        (char*)"es-de",
+        (char*)"--no-splash",
+        nullptr
+    };
+
+    gChildPid = launchProcess("es-de", args);
+    if (gChildPid <= 0) {
+        logMsg("Failed to launch ES-DE.");
+        return false;
+    }
+
+    auto start = std::chrono::steady_clock::now();
+
+    while (true) {
+        int status = 0;
+        pid_t res = waitpid(gChildPid, &status, WNOHANG);
+        if (res == gChildPid) {
+            logMsg("ES-DE exited before timeout.");
+            gChildPid = -1;
+            break;
+        }
+
+        auto now = std::chrono::steady_clock::now();
+        auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(now - start).count();
+        if (elapsed >= durationSec) {
+            logMsg("Time expired; terminating ES-DE.");
+            terminateChild(gChildPid);
+            timedOut = true;
+            break;
+        }
+
+        std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    }
+
+    return true;
+}
+
+// ---------- SDL Main Session ----------
+// Runs the CoinClock SDL UI once:
+// - showTimeoutOnStart: if true, start in Timeout state then return to Idle.
+// - outSessionSeconds: set to chosen session duration (0 = none).
+// Returns true if user requested to quit the whole app.
+bool runCoinClockSDL(int& outSessionSeconds, bool showTimeoutOnStart) {
+    outSessionSeconds = 0;
+
+    SDL_Window* win = nullptr;
+    SDL_Renderer* ren = nullptr;
+    if (!initSDL(win, ren)) {
+        logMsg("Failed to initialize SDL; exiting.");
+        return true; // fatal
+    }
+
+    State state = showTimeoutOnStart ? State::Timeout : State::Idle;
+
     bool running = true;
+    bool quitApp = false;
+
     SDL_Event ev;
     int menuIndex = 1;
-    const int durationsSec[4] = {0, 300, 900, 1800};
-    int remainingSec = 0;
+    const int durationsSec[4] = {0, 10, 900, 1800};
+
     auto lastTick = std::chrono::steady_clock::now();
     auto lastInput = std::chrono::steady_clock::now();
     auto startTime = std::chrono::steady_clock::now();
     const int idleTimeoutSec = 1;
 
-    logMsg("Entering main loop.");
+    if (showTimeoutOnStart) {
+        lastTick = std::chrono::steady_clock::now();
+    }
+
+    logMsg("Entering SDL main loop.");
+
     while (running) {
         // ---------------- INPUT HANDLING ----------------
         while (SDL_PollEvent(&ev)) {
-            if (ev.type == SDL_QUIT) running = false;
+            if (ev.type == SDL_QUIT) {
+                running = false;
+                quitApp = true;
+            }
+
             if (ev.type == SDL_KEYDOWN) {
                 lastInput = std::chrono::steady_clock::now();
                 if (gIsPlaying) stopIdleVideo();
                 const SDL_Keycode k = ev.key.keysym.sym;
-                if (k == SDLK_ESCAPE) running = false;
 
-                // Idle -> Menu
-                if (state == State::Idle && (k == SDLK_SPACE || k == SDLK_RETURN || k == SDLK_5)) { // Added Coin key '5'
+                if (k == SDLK_ESCAPE) {
+                    running = false;
+                    quitApp = true;
+                }
+
+                // Idle or Timeout -> Menu
+                if ((state == State::Idle || state == State::Timeout) &&
+                    (k == SDLK_SPACE || k == SDLK_RETURN || k == SDLK_5)) {
                     playChunk(gUISnd);
                     state = State::Menu;
                 }
                 // Menu Navigation
                 else if (state == State::Menu) {
-                    if (k == SDLK_LEFT)  {
+                    if (k == SDLK_LEFT) {
                         menuIndex = (menuIndex <= 1 ? 3 : menuIndex - 1);
                         playChunk(gUISnd);
                     }
@@ -387,44 +545,40 @@ int main(int, char**) {
                     }
                     if (k == SDLK_RETURN || k == SDLK_SPACE) {
                         playChunk(gSelectSnd);
-                        remainingSec = durationsSec[menuIndex];
-                        char* const args[] = { (char*)"es-de", nullptr };
-                        gChildPid = launchProcess("es-de", args);
+
+                        // User has chosen a session time:
+                        outSessionSeconds = durationsSec[menuIndex];
+
+                        // Stop music so ES-DE can take over audio
                         stopMusicIfPlaying();
-                        state = State::Running;
-                        lastTick = std::chrono::steady_clock::now();
+
+                        // Leave SDL loop so outer code can:
+                        // 1. Kill SDL
+                        // 2. Launch ES-DE via startx
+                        running = false;
                     }
                 }
             }
         }
 
-        // ---------------- LOGIC UPDATES ----------------
-        if (state == State::Running && childExited(gChildPid)) {
-            gChildPid = -1; startMusicIfIdle(); state = State::Idle;
-        }
-
-        if (state == State::Running) {
-            auto now = std::chrono::steady_clock::now();
-            auto delta = std::chrono::duration_cast<std::chrono::seconds>(now - lastTick);
-            if (delta.count() >= 1) {
-                remainingSec -= (int)delta.count();
-                if (remainingSec <= 0) {
-                    terminateChild(gChildPid);
-                    startMusicIfIdle();
-                    state = State::Timeout;
-                    lastTick = std::chrono::steady_clock::now(); // Reset for timeout display duration
-                }
-                lastTick = now;
-            }
-        }
-
+        // Idle video handling
         if (state == State::Idle) {
             auto now = std::chrono::steady_clock::now();
             auto idleTime = std::chrono::duration_cast<std::chrono::seconds>(now - lastInput).count();
-            if (idleTime > idleTimeoutSec && !gIsPlaying) startIdleVideo(ren);
-            if (gIsPlaying && feof(gTheoraFile)) {
+            if (idleTime > idleTimeoutSec && !gIsPlaying) {
+                startIdleVideo(ren);
+            }
+            if (gIsPlaying && gTheoraFile && feof(gTheoraFile)) {
                 stopIdleVideo();
                 startIdleVideo(ren);
+            }
+        }
+
+        // Timeout state: auto-return to Idle after 5 seconds
+        if (state == State::Timeout) {
+            auto now = std::chrono::steady_clock::now();
+            if (std::chrono::duration_cast<std::chrono::milliseconds>(now - lastTick).count() > 5000) {
+                state = State::Idle;
             }
         }
 
@@ -460,7 +614,7 @@ int main(int, char**) {
                 SDL_RenderFillRect(ren, &bottomBar);
                 SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_NONE);
 
-                // Pulsing "INSERT COIN" text
+                // Pulsing "PRESS START" text
                 Uint8 alpha = 150 + (Uint8)(pulse * 105);
                 SDL_Color pulseCol = {COL_GOLD.r, COL_GOLD.g, COL_GOLD.b, alpha};
 
@@ -473,7 +627,7 @@ int main(int, char**) {
                 // Dim background
                 SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
                 SDL_SetRenderDrawColor(ren, 0, 0, 0, 200);
-                SDL_Rect fs = {0,0,1920,1080};
+                SDL_Rect fs = {0, 0, 1920, 1080};
                 SDL_RenderFillRect(ren, &fs);
                 SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_NONE);
 
@@ -497,64 +651,37 @@ int main(int, char**) {
                     int y = startY;
 
                     // Pop effect if selected
-                    if(isSelected) { y -= 10; }
+                    if (isSelected) { y -= 10; }
 
                     drawCard(ren, x, y, cardW, cardH, isSelected);
 
                     // Card Text
                     SDL_Color titleCol = isSelected ? COL_CYAN : COL_WHITE;
-                    SDL_Color subCol   = isSelected ? COL_GOLD :  SDL_Color{150,150,150,255};
+                    SDL_Color subCol   = isSelected ? COL_GOLD : SDL_Color{150, 150, 150, 255};
 
-                    renderText(ren, labels[i], x + cardW/2, y + 120, gFonts.large, titleCol);
-                    renderText(ren, subtext[i], x + cardW/2, y + 220, gFonts.normal, subCol);
+                    renderText(ren, labels[i],  x + cardW / 2, y + 120, gFonts.large,  titleCol);
+                    renderText(ren, subtext[i], x + cardW / 2, y + 220, gFonts.normal, subCol);
 
-                    if(isSelected) {
-                        renderText(ren, "PRESS START", x + cardW/2, y + 320, gFonts.small, COL_WHITE);
+                    if (isSelected) {
+                        renderText(ren, "PRESS START", x + cardW / 2, y + 320, gFonts.small, COL_WHITE);
                     }
                 }
 
                 // Footer instructions
-                renderText(ren, "[ LEFT / RIGHT ] TO SELECT   -   [ START ] TO BEGIN", screenW/2, screenH - 100, gFonts.small, COL_WHITE);
-                break;
-            }
-
-            case State::Running: {
-                // HUD Timer (Top Right Corner)
-                int mins = remainingSec / 60;
-                int secs = remainingSec % 60;
-
-                // Alert color if time is low (< 1 min)
-                SDL_Color timerColor = (remainingSec < 60 && (int)(pulse*10) % 2 == 0) ? COL_RED : COL_CYAN;
-                if (remainingSec > 60) timerColor = COL_CYAN;
-
-                char timeBuf[16];
-                snprintf(timeBuf, sizeof(timeBuf), "%02d:%02d", mins, secs);
-
-                // Draw HUD Box
-                int hudW = 220;
-                int hudH = 80;
-                int hudX = screenW - hudW - 40;
-                int hudY = 40;
-
-                drawCard(ren, hudX, hudY, hudW, hudH, true); // true = uses border style
-                renderText(ren, "TIME LEFT", hudX + hudW/2, hudY + 15, gFonts.small, COL_GOLD);
-                renderText(ren, timeBuf, hudX + hudW/2, hudY + 45, gFonts.medium, timerColor);
+                renderText(ren,
+                           "[ LEFT / RIGHT ] TO SELECT   -   [ START ] TO BEGIN",
+                           screenW / 2, screenH - 100, gFonts.small, COL_WHITE);
                 break;
             }
 
             case State::Timeout: {
                 SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
                 SDL_SetRenderDrawColor(ren, 20, 0, 0, 220); // Red tint overlay
-                SDL_Rect fs = {0,0,1920,1080};
+                SDL_Rect fs = {0, 0, 1920, 1080};
                 SDL_RenderFillRect(ren, &fs);
                 SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_NONE);
 
-                renderText(ren, "GAME OVER", screenW/2, screenH/2 - 50, gFonts.large, COL_RED);
-                renderText(ren, "INSERT COIN TO CONTINUE", screenW/2, screenH/2 + 50, gFonts.normal, COL_WHITE);
-
-                if (std::chrono::duration_cast<std::chrono::milliseconds>(
-                    std::chrono::steady_clock::now() - lastTick).count() > 5000) // Show for 5 seconds
-                    state = State::Idle;
+                renderText(ren, "TIMES UP!", screenW / 2, screenH / 2 - 50, gFonts.large, COL_RED);
                 break;
             }
         }
@@ -563,11 +690,54 @@ int main(int, char**) {
         SDL_Delay(16); // ~60 FPS
     }
 
-    if (gIsPlaying) stopIdleVideo();
-    if (gChildPid > 0) terminateChild(gChildPid);
-    Mix_CloseAudio();
-    TTF_Quit();
-    SDL_Quit();
+    shutdownSDL(win, ren);
+    return quitApp;
+}
+
+// ---------- Main ----------
+int main(int, char**) {
+    {
+        std::ofstream clear("/tmp/coinclock.log", std::ios::trunc);
+        clear << "=== CoinClock Log Start ===" << std::endl;
+    }
+
+    logMsg("CoinClock starting...");
+    //convertMp4ToOgv();
+
+    bool quitAll = false;
+    bool showTimeoutOnStart = false;
+
+    while (!quitAll) {
+        int sessionSeconds = 0;
+
+        // 1. Boot CoinClock → SDL fullscreen
+        bool quitRequested = runCoinClockSDL(sessionSeconds, showTimeoutOnStart);
+        showTimeoutOnStart = false; // reset; may be set again after session
+
+        if (quitRequested) {
+            quitAll = true;
+            break;
+        }
+
+        // If no session chosen (e.g. user closed window), exit.
+        if (sessionSeconds <= 0) {
+            logMsg("No session selected; exiting main loop.");
+            quitAll = true;
+            break;
+        }
+
+        // 2. User chooses a time → Kill SDL (already done) → Launch ES-DE via startx
+        bool timedOut = false;
+        runTimedEsdeSession(sessionSeconds, timedOut);
+
+        // 3. Time expires → SIGTERM ES-DE → Xorg closes (handled in runTimedEsdeSession)
+
+        // 4. Reinitialize SDL → recreate window → show timeout animation → go idle
+        // Next runCoinClockSDL() will start in Timeout state if we timed out.
+        showTimeoutOnStart = timedOut;
+        // 5. Loop continues; CoinClock idle/menu again
+    }
+
     logMsg("CoinClock shutdown complete.");
     return 0;
 }
