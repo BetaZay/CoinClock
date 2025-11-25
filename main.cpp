@@ -17,7 +17,7 @@
 #include <cmath> // Added for sine waves
 
 extern "C" {
-    #include "vendor/sdlogv/theora.h"
+    #include "vendor/theora.h"
 }
 
 // ---------- Asset Paths ----------
@@ -90,19 +90,19 @@ void playChunk(Mix_Chunk* c, int loops = 0) {
 
 void renderText(SDL_Renderer* r, const std::string& text, int cx, int cy, TTF_Font* font, SDL_Color color, bool centered = true) {
     if (text.empty() || !font) return;
-    
+
     SDL_Surface* surf = TTF_RenderText_Blended(font, text.c_str(), color);
     if (!surf) return;
-    
+
     SDL_Texture* tex = SDL_CreateTextureFromSurface(r, surf);
-    
+
     int w = surf->w;
     int h = surf->h;
     int x = centered ? (cx - w / 2) : cx;
     int y = centered ? (cy - h / 2) : cy;
 
     SDL_Rect dst{ x, y, w, h };
-    
+
     // Simple drop shadow for better contrast
     SDL_SetTextureColorMod(tex, 0, 0, 0);
     SDL_SetTextureAlphaMod(tex, 100);
@@ -113,7 +113,7 @@ void renderText(SDL_Renderer* r, const std::string& text, int cx, int cy, TTF_Fo
     SDL_SetTextureColorMod(tex, color.r, color.g, color.b);
     SDL_SetTextureAlphaMod(tex, color.a);
     SDL_RenderCopy(r, tex, nullptr, &dst);
-    
+
     SDL_FreeSurface(surf);
     SDL_DestroyTexture(tex);
 }
@@ -369,21 +369,21 @@ int main(int, char**) {
                 if (gIsPlaying) stopIdleVideo();
                 const SDL_Keycode k = ev.key.keysym.sym;
                 if (k == SDLK_ESCAPE) running = false;
-                
+
                 // Idle -> Menu
                 if (state == State::Idle && (k == SDLK_SPACE || k == SDLK_RETURN || k == SDLK_5)) { // Added Coin key '5'
-                    playChunk(gUISnd); 
+                    playChunk(gUISnd);
                     state = State::Menu;
-                } 
+                }
                 // Menu Navigation
                 else if (state == State::Menu) {
-                    if (k == SDLK_LEFT)  { 
-                        menuIndex = (menuIndex <= 1 ? 3 : menuIndex - 1); 
-                        playChunk(gUISnd); 
+                    if (k == SDLK_LEFT)  {
+                        menuIndex = (menuIndex <= 1 ? 3 : menuIndex - 1);
+                        playChunk(gUISnd);
                     }
-                    if (k == SDLK_RIGHT) { 
-                        menuIndex = (menuIndex >= 3 ? 1 : menuIndex + 1); 
-                        playChunk(gUISnd); 
+                    if (k == SDLK_RIGHT) {
+                        menuIndex = (menuIndex >= 3 ? 1 : menuIndex + 1);
+                        playChunk(gUISnd);
                     }
                     if (k == SDLK_RETURN || k == SDLK_SPACE) {
                         playChunk(gSelectSnd);
@@ -422,9 +422,9 @@ int main(int, char**) {
             auto now = std::chrono::steady_clock::now();
             auto idleTime = std::chrono::duration_cast<std::chrono::seconds>(now - lastInput).count();
             if (idleTime > idleTimeoutSec && !gIsPlaying) startIdleVideo(ren);
-            if (gIsPlaying && feof(gTheoraFile)) { 
+            if (gIsPlaying && feof(gTheoraFile)) {
                 stopIdleVideo();
-                startIdleVideo(ren); 
+                startIdleVideo(ren);
             }
         }
 
@@ -447,7 +447,7 @@ int main(int, char**) {
         auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - startTime).count();
         float pulse = (std::sin(elapsed / 400.0f) + 1.0f) * 0.5f; // 0.0 to 1.0
-        
+
         int screenW = 1920;
         int screenH = 1080;
 
@@ -455,7 +455,7 @@ int main(int, char**) {
             case State::Idle: {
                 // Overlay darkening so text pops over video
                 SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
-                SDL_SetRenderDrawColor(ren, 0, 0, 0, 100); 
+                SDL_SetRenderDrawColor(ren, 0, 0, 0, 100);
                 SDL_Rect bottomBar = {0, screenH - 200, screenW, 200};
                 SDL_RenderFillRect(ren, &bottomBar);
                 SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_NONE);
@@ -463,7 +463,7 @@ int main(int, char**) {
                 // Pulsing "INSERT COIN" text
                 Uint8 alpha = 150 + (Uint8)(pulse * 105);
                 SDL_Color pulseCol = {COL_GOLD.r, COL_GOLD.g, COL_GOLD.b, alpha};
-                
+
                 renderText(ren, "PRESS START", screenW / 2, screenH - 140, gFonts.large, pulseCol);
                 renderText(ren, "FREE PLAY MODE", screenW / 2, screenH - 60, gFonts.small, COL_CYAN);
                 break;
@@ -479,11 +479,11 @@ int main(int, char**) {
 
                 // Header
                 renderText(ren, "SELECT SESSION TIME", screenW / 2, 200, gFonts.large, COL_WHITE);
-                
+
                 // Cards Configuration
                 const char* labels[] = {"5 MIN", "15 MIN", "30 MIN"};
                 const char* subtext[] = {"QUICK", "STANDARD", "MARATHON"};
-                
+
                 int cardW = 350;
                 int cardH = 400;
                 int gap = 60;
@@ -495,7 +495,7 @@ int main(int, char**) {
                     bool isSelected = (menuIndex == (i + 1));
                     int x = startX + i * (cardW + gap);
                     int y = startY;
-                    
+
                     // Pop effect if selected
                     if(isSelected) { y -= 10; }
 
@@ -507,7 +507,7 @@ int main(int, char**) {
 
                     renderText(ren, labels[i], x + cardW/2, y + 120, gFonts.large, titleCol);
                     renderText(ren, subtext[i], x + cardW/2, y + 220, gFonts.normal, subCol);
-                    
+
                     if(isSelected) {
                         renderText(ren, "PRESS START", x + cardW/2, y + 320, gFonts.small, COL_WHITE);
                     }
@@ -522,7 +522,7 @@ int main(int, char**) {
                 // HUD Timer (Top Right Corner)
                 int mins = remainingSec / 60;
                 int secs = remainingSec % 60;
-                
+
                 // Alert color if time is low (< 1 min)
                 SDL_Color timerColor = (remainingSec < 60 && (int)(pulse*10) % 2 == 0) ? COL_RED : COL_CYAN;
                 if (remainingSec > 60) timerColor = COL_CYAN;
@@ -551,7 +551,7 @@ int main(int, char**) {
 
                 renderText(ren, "GAME OVER", screenW/2, screenH/2 - 50, gFonts.large, COL_RED);
                 renderText(ren, "INSERT COIN TO CONTINUE", screenW/2, screenH/2 + 50, gFonts.normal, COL_WHITE);
-                
+
                 if (std::chrono::duration_cast<std::chrono::milliseconds>(
                     std::chrono::steady_clock::now() - lastTick).count() > 5000) // Show for 5 seconds
                     state = State::Idle;
