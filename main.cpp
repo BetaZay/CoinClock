@@ -14,10 +14,25 @@
 #include <thread>
 #include <atomic>
 #include <mutex>
-#include <cmath> // Added for sine waves
+#include <cmath>
 
 extern "C" {
     #include "vendor/theora.h"
+}
+
+// -----------------------------------------------------------
+// Dynamic Resolution Helpers
+// -----------------------------------------------------------
+SDL_Renderer* gRenderer = nullptr;
+
+inline void getScreenSize(int& w, int& h) {
+    SDL_GetRendererOutputSize(gRenderer, &w, &h);
+}
+
+inline float uiScale() {
+    int w, h;
+    getScreenSize(w, h);
+    return h / 1080.0f;
 }
 
 // ---------- Asset Paths ----------
@@ -27,18 +42,17 @@ static const char* SND_UI_PATH = "assets/UI.wav";
 static const char* SND_SELECT_PATH = "assets/select.mp3";
 static const char* ATTRACT_DIR = "assets/attract";
 
-// ---------- Colors (Cyberpunk Palette) ----------
+// ---------- Colors ----------
 const SDL_Color COL_WHITE   = {255, 255, 255, 255};
-const SDL_Color COL_BLACK   = {0, 0, 0, 255};
+const SDL_Color COL_BLACK   = {0,   0,   0,   255};
 const SDL_Color COL_CYAN    = {0, 255, 255, 255};
 const SDL_Color COL_MAGENTA = {255, 0, 255, 255};
 const SDL_Color COL_GOLD    = {255, 215, 0, 255};
 const SDL_Color COL_RED     = {255, 50, 50, 255};
-const SDL_Color COL_DARK    = {20, 20, 25, 240}; // Semi-transparent dark bg
+const SDL_Color COL_DARK    = {20, 20, 25, 240};
 
 // ---------- Global State ----------
 SDL_Texture* gVideoTex = nullptr;
-SDL_Renderer* gRenderer = nullptr;
 std::thread gVideoThread;
 std::atomic<bool> gIsPlaying(false);
 std::atomic<bool> gStopVideo(false);
@@ -50,10 +64,10 @@ FILE* gTheoraFile = nullptr;
 enum class State { Idle, Menu, Timeout };
 
 struct Fonts {
-    TTF_Font* large = nullptr;   // ~64
-    TTF_Font* medium = nullptr;  // ~48
-    TTF_Font* normal = nullptr;  // ~32
-    TTF_Font* small = nullptr;   // ~18
+    TTF_Font* large = nullptr;
+    TTF_Font* medium = nullptr;
+    TTF_Font* normal = nullptr;
+    TTF_Font* small = nullptr;
 } gFonts;
 
 Mix_Music* gMusic = nullptr;
@@ -84,12 +98,25 @@ bool loadFont(TTF_Font*& out, const char* file, int size) {
     return true;
 }
 
+bool loadAllFonts() {
+    int w, h;
+    getScreenSize(w, h);
+    float s = uiScale();
+
+    loadFont(gFonts.large,  FONT_PATH, int(64 * s));
+    loadFont(gFonts.medium, FONT_PATH, int(48 * s));
+    loadFont(gFonts.normal, FONT_PATH, int(32 * s));
+    loadFont(gFonts.small,  FONT_PATH, int(18 * s));
+    return true;
+}
+
 void playChunk(Mix_Chunk* c, int loops = 0) {
     if (c) Mix_PlayChannel(-1, c, loops);
 }
 
 void renderText(SDL_Renderer* r, const std::string& text, int cx, int cy,
-                TTF_Font* font, SDL_Color color, bool centered = true) {
+                TTF_Font* font, SDL_Color color, bool centered = true)
+{
     if (text.empty() || !font) return;
 
     SDL_Surface* surf = TTF_RenderText_Blended(font, text.c_str(), color);
@@ -99,18 +126,16 @@ void renderText(SDL_Renderer* r, const std::string& text, int cx, int cy,
 
     int w = surf->w;
     int h = surf->h;
-    int x = centered ? (cx - w / 2) : cx;
-    int y = centered ? (cy - h / 2) : cy;
+    int x = centered ? cx - w/2 : cx;
+    int y = centered ? cy - h/2 : cy;
 
     SDL_Rect dst{ x, y, w, h };
 
-    // Simple drop shadow for better contrast
     SDL_SetTextureColorMod(tex, 0, 0, 0);
     SDL_SetTextureAlphaMod(tex, 100);
     SDL_Rect shadow = dst; shadow.x += 2; shadow.y += 2;
     SDL_RenderCopy(r, tex, nullptr, &shadow);
 
-    // Actual Text
     SDL_SetTextureColorMod(tex, color.r, color.g, color.b);
     SDL_SetTextureAlphaMod(tex, color.a);
     SDL_RenderCopy(r, tex, nullptr, &dst);
@@ -124,30 +149,24 @@ void drawCard(SDL_Renderer* r, int x, int y, int w, int h, bool selected) {
 
     SDL_Rect rect = { x, y, w, h };
 
-    // 1. Drop Shadow
     SDL_SetRenderDrawColor(r, 0, 0, 0, 150);
     SDL_Rect shad = rect; shad.x += 8; shad.y += 8;
     SDL_RenderFillRect(r, &shad);
 
-    // 2. Background Fill
     if (selected) SDL_SetRenderDrawColor(r, 50, 50, 60, 255);
     else          SDL_SetRenderDrawColor(r, 30, 30, 35, 240);
     SDL_RenderFillRect(r, &rect);
 
-    // 3. Border & Glow
     if (selected) {
-        // Outer Glow effect
         SDL_Color c = COL_CYAN;
         for (int i = 1; i <= 4; ++i) {
             SDL_SetRenderDrawColor(r, c.r, c.g, c.b, 150 / i);
-            SDL_Rect glow = { x - i, y - i, w + (i * 2), h + (i * 2) };
+            SDL_Rect glow = { x - i, y - i, w + (i*2), h + (i*2) };
             SDL_RenderDrawRect(r, &glow);
         }
-        // Hard Inner Border
         SDL_SetRenderDrawColor(r, 255, 255, 255, 255);
         SDL_RenderDrawRect(r, &rect);
     } else {
-        // Idle Border
         SDL_SetRenderDrawColor(r, 80, 80, 80, 255);
         SDL_RenderDrawRect(r, &rect);
     }
@@ -186,9 +205,8 @@ void terminateChild(pid_t pid, int grace_ms = 2500) {
             return;
         }
         auto now = std::chrono::steady_clock::now();
-        if (std::chrono::duration_cast<std::chrono::milliseconds>(now - start).count() > grace_ms) {
+        if (std::chrono::duration_cast<std::chrono::milliseconds>(now - start).count() > grace_ms)
             break;
-        }
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
 
@@ -253,7 +271,8 @@ void startIdleVideo(SDL_Renderer* renderer) {
 
     std::lock_guard<std::mutex> lock(gVideoMutex);
     if (gVideoTex) SDL_DestroyTexture(gVideoTex);
-    gVideoTex = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_IYUV,
+    gVideoTex = SDL_CreateTexture(renderer,
+                                  SDL_PIXELFORMAT_IYUV,
                                   SDL_TEXTUREACCESS_STREAMING,
                                   gTheora.w, gTheora.h);
 
@@ -281,10 +300,10 @@ void stopIdleVideo() {
 
 void convertMp4ToOgv() {
     using namespace std::filesystem;
-    for (auto& p : std::filesystem::directory_iterator(ATTRACT_DIR)) {
+    for (auto& p : directory_iterator(ATTRACT_DIR)) {
         if (p.path().extension() == ".mp4") {
-            std::filesystem::path inputPath = p.path();
-            std::filesystem::path outputPath = inputPath;
+            auto inputPath = p.path();
+            auto outputPath = inputPath;
             outputPath.replace_extension(".ogv");
 
             std::string input = inputPath.string();
@@ -319,16 +338,13 @@ void convertMp4ToOgv() {
 void drawPanel(SDL_Renderer* r, int x, int y, int w, int h, Uint8 alpha = 200) {
     SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
 
-    // Background: semi-transparent dark gray
     SDL_SetRenderDrawColor(r, 25, 25, 25, alpha);
     SDL_Rect panel{ x, y, w, h };
     SDL_RenderFillRect(r, &panel);
 
-    // Outer border: soft highlight
     SDL_SetRenderDrawColor(r, 255, 215, 100, 100);
     SDL_RenderDrawRect(r, &panel);
 
-    // Inner border (subtle inset)
     SDL_Rect inner = { x + 3, y + 3, w - 6, h - 6 };
     SDL_SetRenderDrawColor(r, 220, 220, 220, 80);
     SDL_RenderDrawRect(r, &inner);
@@ -354,21 +370,10 @@ bool initSDL(SDL_Window*& win, SDL_Renderer*& ren) {
         return false;
     }
 
-    // Load fonts
-    loadFont(gFonts.large,  FONT_PATH, 64);
-    loadFont(gFonts.medium, FONT_PATH, 48);
-    loadFont(gFonts.normal, FONT_PATH, 32);
-    loadFont(gFonts.small,  FONT_PATH, 16);
-
-    // Audio
-    gMusic      = Mix_LoadMUS(MUSIC_PATH);
-    gUISnd      = Mix_LoadWAV(SND_UI_PATH);
-    gSelectSnd  = Mix_LoadWAV(SND_SELECT_PATH);
-    startMusicIfIdle();
-
     win = SDL_CreateWindow("CoinClock",
                            SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-                           1920, 1080, SDL_WINDOW_FULLSCREEN);
+                           1920, 1080, SDL_WINDOW_FULLSCREEN_DESKTOP);
+
     if (!win) {
         logMsg(std::string("SDL_CreateWindow failed: ") + SDL_GetError());
         Mix_CloseAudio();
@@ -388,6 +393,15 @@ bool initSDL(SDL_Window*& win, SDL_Renderer*& ren) {
     }
 
     gRenderer = ren;
+
+    loadAllFonts();
+
+    gMusic      = Mix_LoadMUS(MUSIC_PATH);
+    gUISnd      = Mix_LoadWAV(SND_UI_PATH);
+    gSelectSnd  = Mix_LoadWAV(SND_SELECT_PATH);
+
+    startMusicIfIdle();
+
     logMsg("Window and renderer created.");
     return true;
 }
@@ -396,19 +410,16 @@ void shutdownSDL(SDL_Window* win, SDL_Renderer* ren) {
     if (gIsPlaying) {
         stopIdleVideo();
     }
-
     if (gVideoTex) {
         SDL_DestroyTexture(gVideoTex);
         gVideoTex = nullptr;
     }
 
-    // Free fonts
     if (gFonts.large)  { TTF_CloseFont(gFonts.large);  gFonts.large  = nullptr; }
     if (gFonts.medium) { TTF_CloseFont(gFonts.medium); gFonts.medium = nullptr; }
     if (gFonts.normal) { TTF_CloseFont(gFonts.normal); gFonts.normal = nullptr; }
     if (gFonts.small)  { TTF_CloseFont(gFonts.small);  gFonts.small  = nullptr; }
 
-    // Free audio
     if (gMusic) { Mix_FreeMusic(gMusic); gMusic = nullptr; }
     if (gUISnd) { Mix_FreeChunk(gUISnd); gUISnd = nullptr; }
     if (gSelectSnd) { Mix_FreeChunk(gSelectSnd); gSelectSnd = nullptr; }
@@ -427,15 +438,12 @@ void shutdownSDL(SDL_Window* win, SDL_Renderer* ren) {
 }
 
 // ---------- ES-DE / Xorg Session ----------
-// Run ES-DE via startx for a fixed duration.
-// Returns true if it launched; 'timedOut' tells whether we killed it due to time.
 bool runTimedEsdeSession(int durationSec, bool& timedOut) {
     timedOut = false;
     if (durationSec <= 0) return false;
 
-    logMsg("Launching ES-DE in DRM/KMS mode for " + std::to_string(durationSec) + " seconds.");
+    logMsg("Launching ES-DE for " + std::to_string(durationSec) + " seconds.");
 
-    // Arguments for DRM/KMS
     char* const args[] = {
         (char*)"es-de",
         (char*)"--no-splash",
@@ -474,11 +482,6 @@ bool runTimedEsdeSession(int durationSec, bool& timedOut) {
     return true;
 }
 
-// ---------- SDL Main Session ----------
-// Runs the CoinClock SDL UI once:
-// - showTimeoutOnStart: if true, start in Timeout state then return to Idle.
-// - outSessionSeconds: set to chosen session duration (0 = none).
-// Returns true if user requested to quit the whole app.
 bool runCoinClockSDL(int& outSessionSeconds, bool showTimeoutOnStart) {
     outSessionSeconds = 0;
 
@@ -486,7 +489,7 @@ bool runCoinClockSDL(int& outSessionSeconds, bool showTimeoutOnStart) {
     SDL_Renderer* ren = nullptr;
     if (!initSDL(win, ren)) {
         logMsg("Failed to initialize SDL; exiting.");
-        return true; // fatal
+        return true;
     }
 
     State state = showTimeoutOnStart ? State::Timeout : State::Idle;
@@ -496,11 +499,12 @@ bool runCoinClockSDL(int& outSessionSeconds, bool showTimeoutOnStart) {
 
     SDL_Event ev;
     int menuIndex = 1;
-    const int durationsSec[4] = {0, 10, 900, 1800};
+    const int durationsSec[4] = {0, 300, 900, 1800};  // 5, 15, 30 min
 
     auto lastTick = std::chrono::steady_clock::now();
     auto lastInput = std::chrono::steady_clock::now();
     auto startTime = std::chrono::steady_clock::now();
+
     const int idleTimeoutSec = 1;
 
     if (showTimeoutOnStart) {
@@ -510,16 +514,24 @@ bool runCoinClockSDL(int& outSessionSeconds, bool showTimeoutOnStart) {
     logMsg("Entering SDL main loop.");
 
     while (running) {
-        // ---------------- INPUT HANDLING ----------------
+
+        // ---------- INPUT ----------
         while (SDL_PollEvent(&ev)) {
             if (ev.type == SDL_QUIT) {
                 running = false;
                 quitApp = true;
             }
 
+            if (ev.type == SDL_WINDOWEVENT &&
+                ev.window.event == SDL_WINDOWEVENT_RESIZED)
+            {
+                loadAllFonts();
+            }
+
             if (ev.type == SDL_KEYDOWN) {
                 lastInput = std::chrono::steady_clock::now();
                 if (gIsPlaying) stopIdleVideo();
+
                 const SDL_Keycode k = ev.key.keysym.sym;
 
                 if (k == SDLK_ESCAPE) {
@@ -529,11 +541,11 @@ bool runCoinClockSDL(int& outSessionSeconds, bool showTimeoutOnStart) {
 
                 // Idle or Timeout -> Menu
                 if ((state == State::Idle || state == State::Timeout) &&
-                    (k == SDLK_SPACE || k == SDLK_RETURN || k == SDLK_5)) {
+                    (k == SDLK_SPACE || k == SDLK_RETURN || k == SDLK_5))
+                {
                     playChunk(gUISnd);
                     state = State::Menu;
                 }
-                // Menu Navigation
                 else if (state == State::Menu) {
                     if (k == SDLK_LEFT) {
                         menuIndex = (menuIndex <= 1 ? 3 : menuIndex - 1);
@@ -546,35 +558,31 @@ bool runCoinClockSDL(int& outSessionSeconds, bool showTimeoutOnStart) {
                     if (k == SDLK_RETURN || k == SDLK_SPACE) {
                         playChunk(gSelectSnd);
 
-                        // User has chosen a session time:
                         outSessionSeconds = durationsSec[menuIndex];
 
-                        // Stop music so ES-DE can take over audio
                         stopMusicIfPlaying();
-
-                        // Leave SDL loop so outer code can:
-                        // 1. Kill SDL
-                        // 2. Launch ES-DE via startx
                         running = false;
                     }
                 }
             }
         }
 
-        // Idle video handling
+        // ---------- IDLE VIDEO ----------
         if (state == State::Idle) {
             auto now = std::chrono::steady_clock::now();
             auto idleTime = std::chrono::duration_cast<std::chrono::seconds>(now - lastInput).count();
+
             if (idleTime > idleTimeoutSec && !gIsPlaying) {
                 startIdleVideo(ren);
             }
+
             if (gIsPlaying && gTheoraFile && feof(gTheoraFile)) {
                 stopIdleVideo();
                 startIdleVideo(ren);
             }
         }
 
-        // Timeout state: auto-return to Idle after 5 seconds
+        // ---------- TIMEOUT TIMER ----------
         if (state == State::Timeout) {
             auto now = std::chrono::steady_clock::now();
             if (std::chrono::duration_cast<std::chrono::milliseconds>(now - lastTick).count() > 5000) {
@@ -582,112 +590,190 @@ bool runCoinClockSDL(int& outSessionSeconds, bool showTimeoutOnStart) {
             }
         }
 
-        // ---------------- RENDER ----------------
-        SDL_SetRenderDrawColor(ren, 10, 10, 12, 255); // Deep dark blue/gray background
+        // ---------- RENDER ----------
+        int screenW, screenH;
+        getScreenSize(screenW, screenH);
+        float s = uiScale();
+
+        SDL_SetRenderDrawColor(ren, 10, 10, 12, 255);
         SDL_RenderClear(ren);
 
-        // 1. Draw Video Layer
+        // ----- Video Layer with Aspect Correct Scaling -----
         if (gIsPlaying && gVideoTex) {
             theora_video(&gTheora, gVideoTex);
+
             if (gVideoWarmupFrames > 0) {
                 gVideoWarmupFrames--;
             } else {
-                // Full screen video
-                SDL_RenderCopy(ren, gVideoTex, nullptr, nullptr);
+                float winAspect = float(screenW) / float(screenH);
+                float vidAspect = float(gTheora.w) / float(gTheora.h);
+
+                SDL_Rect dst;
+
+                if (vidAspect > winAspect) {
+                    dst.w = screenW;
+                    dst.h = int(screenW / vidAspect);
+                    dst.x = 0;
+                    dst.y = (screenH - dst.h) / 2;
+                } else {
+                    dst.h = screenH;
+                    dst.w = int(screenH * vidAspect);
+                    dst.y = 0;
+                    dst.x = (screenW - dst.w) / 2;
+                }
+
+                SDL_RenderCopy(ren, gVideoTex, nullptr, &dst);
             }
         }
 
-        // Global animation pulse for text/effects
+        // ----- Animation Pulse -----
         auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - startTime).count();
-        float pulse = (std::sin(elapsed / 400.0f) + 1.0f) * 0.5f; // 0.0 to 1.0
+        float pulse = (std::sin(elapsed / 400.0f) + 1.0f) * 0.5f;
 
-        int screenW = 1920;
-        int screenH = 1080;
-
-        switch (state) {
+                switch (state) {
             case State::Idle: {
-                // Overlay darkening so text pops over video
                 SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
                 SDL_SetRenderDrawColor(ren, 0, 0, 0, 100);
-                SDL_Rect bottomBar = {0, screenH - 200, screenW, 200};
+                SDL_Rect bottomBar = {
+                    0,
+                    screenH - int(200 * s),
+                    screenW,
+                    int(200 * s)
+                };
                 SDL_RenderFillRect(ren, &bottomBar);
                 SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_NONE);
 
-                // Pulsing "PRESS START" text
                 Uint8 alpha = 150 + (Uint8)(pulse * 105);
                 SDL_Color pulseCol = {COL_GOLD.r, COL_GOLD.g, COL_GOLD.b, alpha};
 
-                renderText(ren, "PRESS START", screenW / 2, screenH - 140, gFonts.large, pulseCol);
-                renderText(ren, "FREE PLAY MODE", screenW / 2, screenH - 60, gFonts.small, COL_CYAN);
+                renderText(ren,
+                    "PRESS START",
+                    screenW / 2,
+                    screenH - int(140 * s),
+                    gFonts.large,
+                    pulseCol
+                );
+
+                renderText(ren,
+                    "FREE PLAY MODE",
+                    screenW / 2,
+                    screenH - int(60 * s),
+                    gFonts.small,
+                    COL_CYAN
+                );
+
                 break;
             }
 
+
             case State::Menu: {
-                // Dim background
                 SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
                 SDL_SetRenderDrawColor(ren, 0, 0, 0, 200);
-                SDL_Rect fs = {0, 0, 1920, 1080};
+                SDL_Rect fs = {0, 0, screenW, screenH};
                 SDL_RenderFillRect(ren, &fs);
                 SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_NONE);
 
-                // Header
-                renderText(ren, "SELECT SESSION TIME", screenW / 2, 200, gFonts.large, COL_WHITE);
+                renderText(
+                    ren,
+                    "SELECT SESSION TIME",
+                    screenW / 2,
+                    int(200 * s),
+                    gFonts.large,
+                    COL_WHITE
+                );
 
-                // Cards Configuration
                 const char* labels[] = {"5 MIN", "15 MIN", "30 MIN"};
                 const char* subtext[] = {"QUICK", "STANDARD", "MARATHON"};
 
-                int cardW = 350;
-                int cardH = 400;
-                int gap = 60;
+                int cardW = int(350 * s);
+                int cardH = int(400 * s);
+                int gap   = int(60  * s);
+
                 int totalW = (cardW * 3) + (gap * 2);
                 int startX = (screenW - totalW) / 2;
                 int startY = (screenH - cardH) / 2;
 
                 for (int i = 0; i < 3; ++i) {
                     bool isSelected = (menuIndex == (i + 1));
+
                     int x = startX + i * (cardW + gap);
                     int y = startY;
 
-                    // Pop effect if selected
-                    if (isSelected) { y -= 10; }
+                    if (isSelected) {
+                        y -= int(10 * s);
+                    }
 
                     drawCard(ren, x, y, cardW, cardH, isSelected);
 
-                    // Card Text
                     SDL_Color titleCol = isSelected ? COL_CYAN : COL_WHITE;
-                    SDL_Color subCol   = isSelected ? COL_GOLD : SDL_Color{150, 150, 150, 255};
+                    SDL_Color subCol   = isSelected ? COL_GOLD : SDL_Color{150,150,150,255};
 
-                    renderText(ren, labels[i],  x + cardW / 2, y + 120, gFonts.large,  titleCol);
-                    renderText(ren, subtext[i], x + cardW / 2, y + 220, gFonts.normal, subCol);
+                    renderText(
+                        ren,
+                        labels[i],
+                        x + cardW / 2,
+                        y + int(120 * s),
+                        gFonts.large,
+                        titleCol
+                    );
+
+                    renderText(
+                        ren,
+                        subtext[i],
+                        x + cardW / 2,
+                        y + int(220 * s),
+                        gFonts.normal,
+                        subCol
+                    );
 
                     if (isSelected) {
-                        renderText(ren, "PRESS START", x + cardW / 2, y + 320, gFonts.small, COL_WHITE);
+                        renderText(
+                            ren,
+                            "PRESS START",
+                            x + cardW/2,
+                            y + int(320 * s),
+                            gFonts.small,
+                            COL_WHITE
+                        );
                     }
                 }
 
-                // Footer instructions
-                renderText(ren,
-                           "[ LEFT / RIGHT ] TO SELECT   -   [ START ] TO BEGIN",
-                           screenW / 2, screenH - 100, gFonts.small, COL_WHITE);
+                renderText(
+                    ren,
+                    "[ LEFT / RIGHT ] TO SELECT   -   [ START ] TO BEGIN",
+                    screenW / 2,
+                    screenH - int(100 * s),
+                    gFonts.small,
+                    COL_WHITE
+                );
+
                 break;
             }
 
+
             case State::Timeout: {
                 SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
-                SDL_SetRenderDrawColor(ren, 20, 0, 0, 220); // Red tint overlay
-                SDL_Rect fs = {0, 0, 1920, 1080};
+                SDL_SetRenderDrawColor(ren, 20, 0, 0, 220);
+                SDL_Rect fs = {0, 0, screenW, screenH};
                 SDL_RenderFillRect(ren, &fs);
                 SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_NONE);
 
-                renderText(ren, "TIMES UP!", screenW / 2, screenH / 2 - 50, gFonts.large, COL_RED);
+                renderText(
+                    ren,
+                    "TIMES UP!",
+                    screenW / 2,
+                    screenH / 2 - int(50 * s),
+                    gFonts.large,
+                    COL_RED
+                );
+
                 break;
             }
         }
 
         SDL_RenderPresent(ren);
-        SDL_Delay(16); // ~60 FPS
+        SDL_Delay(16);
     }
 
     shutdownSDL(win, ren);
@@ -702,7 +788,6 @@ int main(int, char**) {
     }
 
     logMsg("CoinClock starting...");
-    //convertMp4ToOgv();
 
     bool quitAll = false;
     bool showTimeoutOnStart = false;
@@ -710,32 +795,24 @@ int main(int, char**) {
     while (!quitAll) {
         int sessionSeconds = 0;
 
-        // 1. Boot CoinClock → SDL fullscreen
         bool quitRequested = runCoinClockSDL(sessionSeconds, showTimeoutOnStart);
-        showTimeoutOnStart = false; // reset; may be set again after session
+        showTimeoutOnStart = false;
 
         if (quitRequested) {
             quitAll = true;
             break;
         }
 
-        // If no session chosen (e.g. user closed window), exit.
         if (sessionSeconds <= 0) {
             logMsg("No session selected; exiting main loop.");
             quitAll = true;
             break;
         }
 
-        // 2. User chooses a time → Kill SDL (already done) → Launch ES-DE via startx
         bool timedOut = false;
         runTimedEsdeSession(sessionSeconds, timedOut);
 
-        // 3. Time expires → SIGTERM ES-DE → Xorg closes (handled in runTimedEsdeSession)
-
-        // 4. Reinitialize SDL → recreate window → show timeout animation → go idle
-        // Next runCoinClockSDL() will start in Timeout state if we timed out.
         showTimeoutOnStart = timedOut;
-        // 5. Loop continues; CoinClock idle/menu again
     }
 
     logMsg("CoinClock shutdown complete.");
